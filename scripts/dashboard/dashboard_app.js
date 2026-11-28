@@ -1053,7 +1053,7 @@ function renderToolkit() {
 }
 
 function switchTab(id, btn) {
-  ['tab-projects','tab-persona','tab-signals','tab-heat','tab-tech','tab-toolkit','tab-submit','tab-whitepaper','tab-roadmap'].forEach(t => {
+  ['tab-projects','tab-persona','tab-signals','tab-heat','tab-product-aggregation','tab-tech','tab-toolkit','tab-submit','tab-whitepaper','tab-roadmap'].forEach(t => {
     document.getElementById(t).style.display = (t === id) ? 'block' : 'none';
   });
   document.querySelectorAll('.nav-btn').forEach(b => {
@@ -1062,6 +1062,7 @@ function switchTab(id, btn) {
     else b.removeAttribute('aria-current');
   });
   if (id === 'tab-heat') renderMarketHeat();
+  if (id === 'tab-product-aggregation') renderProductAggregation();
 }
 
 function signalMatches(s, query) {

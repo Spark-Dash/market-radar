@@ -37,6 +37,7 @@ RENDERER_FILES = (
     "scripts/dashboard/dashboard_app.js",
     "scripts/dashboard/research_workstation.js",
     "scripts/dashboard/market_heat.js",
+    "scripts/dashboard/product_aggregation.js",
     "scripts/dashboard/workstation.css",
     "scripts/dashboard/dashboard_config.json",
     "scripts/dashboard/whitepaper_config.json",
