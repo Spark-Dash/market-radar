@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "rule_version": "0.2.3.4",
+  "rule_version": "0.2.3.5",
   "groups": [
     {"id": "developer_tools", "label": "开发工具", "topics": ["developer"]},
     {"id": "ai_tools", "label": "AI 模型与助手", "topics": ["ai"]},
@@ -88,5 +88,5 @@
     {"id": "qiban-piyue", "name": "奇伴批阅", "category": "content_operations", "aliases": []},
     {"id": "keysprite", "name": "KeySprite", "category": "general_tools", "aliases": []}
   ],
-  "generic_aliases": ["证件照", "记账", "模板", "日程", "壁纸", "提词器", "桌面宠物", "desktop pet", "desktop", "budget planner", "student dashboard", "工具", "app", "软件"]
+  "generic_aliases": ["证件照", "记账", "模板", "日程", "壁纸", "提词器", "桌面宠物", "desktop pet", "desktop", "budget planner", "student dashboard", "工具", "app", "软件", "进度条", "每日复盘"]
 }
