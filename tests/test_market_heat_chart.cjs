@@ -59,6 +59,15 @@ test('curve hit testing finds a line between markers and ignores chart backgroun
   assert.equal(context.heatCurveAt(periods, axes, styles, 50, 10), '');
 });
 
+test('raw chart counts include all recorded hits irrespective of index coverage or smoothing', () => {
+  const periods = [{series: {discussion: {refs: [{id: 'C1'}, {id: 'S1'}], count: 2}}},
+    {series: {discussion: {refs: [], count: null}}}];
+  const raw = context.recordedHeatPeriods(periods);
+  assert.deepEqual(Array.from(raw, p => p.series.discussion.count), [2, 0]);
+  assert.deepEqual(Array.from(raw, p => p.series.discussion.hasEvidence), [true, false]);
+  assert.equal(periods[1].series.discussion.count, null);
+});
+
 test('only isolated peaks concentrated in one source and thread are dampened', () => {
   const trend = [10, 50, 15].map(count => ({series: {
     concentrated: {count, hasEvidence: true},
