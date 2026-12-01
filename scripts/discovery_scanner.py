@@ -8,6 +8,7 @@ import sqlite3
 import ssl
 import urllib.parse
 import urllib.request
+from functools import partial
 from urllib.error import HTTPError
 
 import radar_cli
@@ -17,18 +18,21 @@ from collectors.public_app_stores import collect_google_play, collect_taptap
 from collectors.v2ex_comments import CHANNEL as V2EX_CHANNEL, collect_replies
 from collab_utils import dump_db_to_jsonl, sync_db_from_jsonl
 from evidence.record_identity import appstore_id, signal_origin
-from evidence.user_comments import archive_comments, restore_comments, save_comment
+from evidence.user_comments import archive_comments, restore_comments, sample_daily_reviews, save_comment
 from evidence_rules import default_rules
-from signal_time import epoch_time, newest_results
+from signal_time import epoch_time, market_today, newest_results
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
 SSL_CTX = ssl._create_unverified_context()
 UA = radar_cli.USER_AGENT
 
 
-def scan_broad_appstore(conn: sqlite3.Connection) -> int:
+def scan_broad_appstore(conn: sqlite3.Connection, *, review_sample=None) -> int:
     broad_queries = [(f"{PRODUCT} / {category}", term) for category, term in consumer_queries()["appstore"]]
-    return radar_cli.collect_appstore(conn, custom_queries=broad_queries)
+    if review_sample is None:
+        return radar_cli.collect_appstore(conn, custom_queries=broad_queries)
+    fetch_reviews = partial(radar_cli.fetch_appstore_reviews, page_limit=1, review_sample=review_sample)
+    return radar_cli.collect_appstore(conn, custom_queries=broad_queries, fetch_reviews=fetch_reviews)
 
 
 def scan_broad_wechat_and_web(conn: sqlite3.Connection) -> int:
@@ -36,7 +40,7 @@ def scan_broad_wechat_and_web(conn: sqlite3.Connection) -> int:
     return radar_cli.collect_wechat_sogou(conn, custom_queries=consumer_queries()["wechat"])
 
 
-def scan_v2ex_pain_points(conn: sqlite3.Connection, *, per_node=6) -> int:
+def scan_v2ex_pain_points(conn: sqlite3.Connection, *, per_node=6, review_sample=None) -> int:
     """扫描 V2EX 公开热门/创造者节点中的真实独立开发与工具痛点"""
     added = 0
     seen_replies = set()
@@ -79,7 +83,7 @@ def scan_v2ex_pain_points(conn: sqlite3.Connection, *, per_node=6) -> int:
                     topic_id = it.get("id")
                     if replies and topic_id and topic_id not in seen_replies:
                         seen_replies.add(topic_id)
-                        collect_replies(conn, topic_id, t_url, user_agent=UA)
+                        collect_replies(conn, topic_id, t_url, user_agent=UA, review_sample=review_sample)
         except Exception as exc:
             print(f"[WARN] V2EX 采集跳过 ({node}): {exc}")
     conn.commit()
@@ -88,23 +92,24 @@ def scan_v2ex_pain_points(conn: sqlite3.Connection, *, per_node=6) -> int:
 
 def collect_discovery(conn):
     config = consumer_queries()
+    review_sample = partial(sample_daily_reviews, as_of=market_today())
     added = {
-        "App Store": scan_broad_appstore(conn),
+        "App Store": scan_broad_appstore(conn, review_sample=review_sample),
         "微信公众号检索": scan_broad_wechat_and_web(conn),
     }
     for label, results in (
-        ("Google Play", collect_google_play(conn, config.get("google_play", []))),
-        ("TapTap", collect_taptap(conn, config.get("taptap", []))),
-        ("Steam", collect_steam(conn, config["steam"])),
-        ("Notion 模板", collect_notion(conn, config["notion"])),
+        ("Google Play", collect_google_play(conn, config.get("google_play", []), review_sample=review_sample)),
+        ("TapTap", collect_taptap(conn, config.get("taptap", []), review_sample=review_sample)),
+        ("Steam", collect_steam(conn, config["steam"], review_pages=1, review_sample=review_sample)),
+        ("Notion 模板", collect_notion(conn, config["notion"], review_sample=review_sample)),
         ("京东服务", collect_jd(conn, config["jd"])),
     ):
         captured = list(results)
         added[label] = sum(signals for signals, _ in captured)
         print(f"[DISCOVERY] {label}: 新增信号={added[label]}，新增评价={sum(reviews for _, reviews in captured)}")
-    added["小众软件论坛"], replies = collect_appinn(conn)
+    added["小众软件论坛"], replies = collect_appinn(conn, review_sample=review_sample)
     print(f"[DISCOVERY] 小众软件论坛: 新增主帖={added['小众软件论坛']}，新增回帖={replies}")
-    added["V2EX"] = scan_v2ex_pain_points(conn, per_node=1)
+    added["V2EX"] = scan_v2ex_pain_points(conn, per_node=1, review_sample=review_sample)
     return added
 
 

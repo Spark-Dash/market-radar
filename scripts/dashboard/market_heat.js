@@ -24,6 +24,44 @@ function heatPeriodLabel(period) {
   return period.first === period.last ? period.first : period.first + ' 至 ' + period.last;
 }
 
+function heatSlot(time, size) {
+  return Math.floor(time / size) * size;
+}
+
+function heatBucket(slot, grain) {
+  if (grain !== 'week') return slot;
+  const weekday = (new Date(slot).getUTCDay() + 6) % 7;
+  return slot - weekday * HEAT_DAY_MS;
+}
+
+function heatSamples(start, end, grain, events, records) {
+  const hourly = grain === 'hour';
+  const size = hourly ? HEAT_HOUR_MS : HEAT_DAY_MS;
+  const days = grain === 'week' ? 7 : 1;
+  const first = Date.parse(start), last = Date.parse(end);
+  const groupsByPeriod = new Map(), groupByEvent = new Map();
+  for (const event of events) {
+    const time = Date.parse(hourly ? event.timestamp : event.day);
+    const period = heatBucket(heatSlot(time, size), grain);
+    // Compare complete periods. Incomplete periods can still display raw evidence.
+    if (!Number.isFinite(time) || period < first || period + size * days > last) continue;
+    const row = records.get(event.id);
+    if (!row) continue;
+    const comment = row.record_type === 'comment' || /^(AppStore中国区差评|B站评论区痛点)/.test(row.channel);
+    const group = JSON.stringify([channelLabel(row.channel), comment]);
+    if (!groupsByPeriod.has(period)) groupsByPeriod.set(period, new Map());
+    const groups = groupsByPeriod.get(period);
+    const quota = comment ? (hourly ? 2 : 12) : (hourly ? 1 : 3);
+    if (!groups.has(group)) groups.set(group, {total: 0, quota, comment});
+    groups.get(group).total++;
+    groupByEvent.set(event.id, group);
+  }
+  for (const groups of groupsByPeriod.values()) {
+    for (const [key, group] of groups) if (group.total < group.quota * days) groups.delete(key);
+  }
+  return {groupsByPeriod, groupByEvent};
+}
+
 function heatPeriods(start, end, grain, events, coverage, comparison = null) {
   const keys = comparison ? comparison.categories : HEAT_KEYS;
   const periods = new Map();
@@ -32,17 +70,16 @@ function heatPeriods(start, end, grain, events, coverage, comparison = null) {
   const hourly = grain === 'hour';
   const size = hourly ? HEAT_HOUR_MS : HEAT_DAY_MS;
   const first = Date.parse(start), last = Date.parse(end);
-  const slotOf = time => Math.floor(time / size) * size;
   for (const [day, metric] of coverage) {
     if (!verified.has(day)) verified.set(day, new Set());
     verified.get(day).add(metric);
   }
-  for (let time = slotOf(first); time <= last; time += size) {
+  for (let time = heatSlot(first, size); time <= last; time += size) {
     const day = heatDate(time + (hourly ? MARKET_OFFSET_MS : 0));
-    const offset = (new Date(time).getUTCDay() + 6) % 7;
-    const key = grain === 'week' ? time - offset * size : time;
+    const key = heatBucket(time, grain);
     if (!periods.has(key)) {
       periods.set(key, {
+        bucket: key,
         first: hourly ? heatHour(Math.max(time, first)) : day,
         tick: hourly ? heatHour(time).slice(5) : day,
         slots: 0,
@@ -60,7 +97,7 @@ function heatPeriods(start, end, grain, events, coverage, comparison = null) {
   for (const event of events) {
     const time = Date.parse(hourly ? event.timestamp : event.day);
     if (time < first || time > last) continue;
-    const period = slotIndex.get(slotOf(time));
+    const period = slotIndex.get(heatSlot(time, size));
     if (!period) continue;
     if (comparison) {
       if (event.metrics.includes(comparison.metric)) period.series[event.category]?.refs.push(event);
@@ -76,6 +113,86 @@ function heatPeriods(start, end, grain, events, coverage, comparison = null) {
   return [...periods.values()];
 }
 
+function heatLogOdds(groups, hits, keys) {
+  let count = 0, weight = 0;
+  for (const key of keys) {
+    const {total, quota} = groups.get(key);
+    count += (hits.get(key) || 0) * quota / total;
+    weight += quota;
+  }
+  // Smooth both endpoints so a matched sample with no hits still has a defined link.
+  const share = 0.01 + 0.98 * (count / weight);
+  return Math.log(share / (1 - share));
+}
+
+function heatTrendPeriods(periods, sample, comparisonMetric = '') {
+  const previous = new Map(), levels = new Map();
+  return periods.map(period => {
+    const available = sample.groupsByPeriod.get(period.bucket) || new Map();
+    const signalGroups = new Map([...available].filter(([, group]) => !group.comment));
+    const series = {};
+    for (const [key, raw] of Object.entries(period.series)) {
+      const production = (comparisonMetric || key) === 'production';
+      const groups = production ? signalGroups : available;
+      const hits = new Map();
+      const refs = raw.refs.filter(event => {
+        const group = sample.groupByEvent.get(event.id);
+        if (!groups.has(group)) return false;
+        hits.set(group, (hits.get(group) || 0) + 1);
+        return true;
+      });
+      const prior = previous.get(key);
+      const matched = [...groups.keys()].filter(group => {
+        const before = prior?.groups.get(group)?.total;
+        const after = groups.get(group).total;
+        return before && Math.min(before, after) >= Math.max(before, after) / 2;
+      });
+      let level = levels.get(key);
+      const linked = level != null && matched.some(group => hits.has(group) || prior.hits.has(group));
+      if (linked) level += heatLogOdds(groups, hits, matched) - heatLogOdds(prior.groups, prior.hits, matched);
+      const started = level == null && hits.size > 0;
+      if (started) level = heatLogOdds(groups, hits, groups.keys());
+      if (level != null) levels.set(key, level);
+      if (groups.size) previous.set(key, {groups, hits});
+      series[key] = {
+        count: level == null ? null : 100 / (1 + Math.exp(-level)),
+        carried: level != null && !linked && !started,
+        hasEvidence: raw.refs.length > 0,
+        refs: linked ? refs.filter(event => matched.includes(sample.groupByEvent.get(event.id))) : started ? refs : [],
+      };
+    }
+    return {...period, series};
+  });
+}
+
+function heatDampenSpikes(trend, rawPeriods, records) {
+  return trend.map((period, index) => {
+    const before = trend[index - 1], after = trend[index + 1];
+    if (!before || !after) return period;
+    const series = {...period.series};
+    for (const [key, point] of Object.entries(series)) {
+      const left = before.series[key], right = after.series[key];
+      if (left.count === null || point.count === null || right.count === null || point.carried || right.carried) continue;
+      const shoulder = Math.max(left.count, right.count);
+      if (point.count - shoulder < 5 || point.count < shoulder * 1.35) continue;
+      const evidence = rawPeriods[index].series[key].refs;
+      const sources = new Set(), entities = new Map();
+      for (const event of evidence) {
+        const row = records.get(event.id);
+        if (!row) continue;
+        sources.add(channelLabel(row.channel));
+        const url = row.parent_url || row.source_url || '';
+        const entity = event.product || url.split(/[?#]/)[0] || event.id;
+        entities.set(entity, (entities.get(entity) || 0) + 1);
+      }
+      if (sources.size === 1 && [...entities.values()].some(count => count >= 0.8 * evidence.length)) {
+        series[key] = {...point, count: shoulder, peak: point.count};
+      }
+    }
+    return {...period, series};
+  });
+}
+
 function drawHeatChart(canvas, periods, selected, cursor, styles = HEAT_METRICS, focus = '') {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
@@ -86,6 +203,7 @@ function drawHeatChart(canvas, periods, selected, cursor, styles = HEAT_METRICS,
   if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
   if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
   const ctx = canvas.getContext('2d');
+  const plotBackground = window.getComputedStyle(canvas.parentElement).backgroundColor;
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, width, height);
   const left = 48, right = width - 18, top = 18, bottom = height - 34;
@@ -97,7 +215,7 @@ function drawHeatChart(canvas, periods, selected, cursor, styles = HEAT_METRICS,
   for (const point of periods) for (const [key] of lines) max = Math.max(max, point.series[key].count || 0);
   const estimate = Math.max(1, max / 4);
   const unit = 10 ** Math.floor(Math.log10(estimate));
-  const step = unit * [1, 2, 5, 10].find(multiplier => unit * multiplier >= estimate);
+  const step = unit * [1, 2, 2.5, 5, 10].find(multiplier => unit * multiplier >= estimate);
   const y = count => bottom - count * (bottom - top) / (4 * step);
   ctx.font = '11px ui-monospace, monospace';
   ctx.lineWidth = 1;
@@ -138,27 +256,57 @@ function drawHeatChart(canvas, periods, selected, cursor, styles = HEAT_METRICS,
     ctx.setLineDash(dash);
     let connected = false;
     periods.forEach((period, i) => {
-      const count = period.series[key].count;
-      if (count === null) {
-        connected = false;
-        return;
-      }
+      const series = period.series[key];
+      const count = series.count;
+      if (count === null) return;
       if (connected) ctx.lineTo(x(i), y(count));
       else ctx.moveTo(x(i), y(count));
       connected = true;
     });
     ctx.stroke();
-    ctx.fillStyle = color;
+    ctx.setLineDash([]);
+    ctx.lineWidth = 1.25;
     periods.forEach((period, i) => {
-      const count = period.series[key].count;
+      const {count, hasEvidence} = period.series[key];
       if (count === null) return;
+      const highlighted = i === marker && (!focus || key === focus);
       ctx.beginPath();
-      ctx.arc(x(i), y(count), i === marker && (!focus || key === focus) ? 4.2 : 2.5, 0, Math.PI * 2);
+      ctx.arc(x(i), y(count), highlighted ? 4.2 : 2.7, 0, Math.PI * 2);
+      ctx.fillStyle = hasEvidence ? color : plotBackground;
       ctx.fill();
+      if (!hasEvidence) ctx.stroke();
     });
   }
   ctx.globalAlpha = 1;
   return {left, right, top, bottom, x, y};
+}
+
+function heatCurveAt(periods, axes, styles, x, y, preferred) {
+  const radius = 8;
+  const step = periods.length > 1 ? axes.x(1) - axes.x(0) : 0;
+  const first = step > 0 ? Math.max(0, Math.floor((x - radius - axes.x(0)) / step)) : 0;
+  const last = step > 0 ? Math.min(periods.length - 1, Math.ceil((x + radius - axes.x(0)) / step)) : 0;
+  let nearest = '', bestDistance = radius;
+  for (const key of Object.keys(styles)) {
+    for (let index = first; index <= last; index++) {
+      const count = periods[index].series[key].count;
+      if (count === null) continue;
+      const startX = axes.x(index), startY = axes.y(count);
+      const end = periods[index + 1]?.series[key].count;
+      let distance = Math.hypot(x - startX, y - startY);
+      if (end != null) {
+        const dx = axes.x(index + 1) - startX, dy = axes.y(end) - startY;
+        const along = ((x - startX) * dx + (y - startY) * dy) / (dx * dx + dy * dy);
+        const fraction = Math.max(0, Math.min(1, along));
+        distance = Math.hypot(x - startX - fraction * dx, y - startY - fraction * dy);
+      }
+      if (distance < bestDistance || (distance === bestDistance && key === preferred)) {
+        nearest = key;
+        bestDistance = distance;
+      }
+    }
+  }
+  return nearest;
 }
 
 function heatContributors(refs, products) {
@@ -187,10 +335,21 @@ function renderMarketHeat() {
     '<label>品类 <select id="heatCategory"></select></label><label>产品 <select id="heatProduct"></select></label>',
     '<label id="heatCompareControl">对比热度 <select id="heatCompareMetric"></select></label></div></div>',
     '<div id="heatTotals" class="heat-totals"></div>',
-    '<div id="heatLegend" class="heat-legend" role="group" aria-label="切换品类曲线"></div>',
-    '<div class="heat-plot"><canvas id="heatChart" tabindex="0" aria-label="市场热度折线图，方向键切换时段，回车查看证据"></canvas>',
+    '<div id="heatLegend" class="heat-legend" role="group" aria-label="切换热度曲线">',
+    '<button id="heatShowAll" type="button" class="btn heat-legend-all">全部显示</button></div>',
+    '<div class="heat-plot"><canvas id="heatChart" tabindex="0" aria-label="市场热度折线图，方向键切换时段，回车查看证据" aria-describedby="heatMethodSummary"></canvas>',
     '<div id="heatEmpty" class="heat-empty" hidden></div>',
     '<div id="heatHint" class="heat-hint" role="tooltip" hidden></div></div>',
+    '<div class="heat-method">',
+    '<p id="heatMethodSummary"><strong>热度指数（0–100 分）</strong> 先按渠道和记录类型计算命中占比，再用采集量相近的共同样本更新指数。共同样本缺少该曲线的证据时沿用上次指数。</p>',
+    '<p>● 该曲线在此时段有对应证据　○ 此时段无对应证据　双击曲线可独显</p>',
+    '<details><summary>查看计算公式与采样口径</summary>',
+    '<p>讨论统计讨论帖和评论，需求统计经规则认定的需求证据，生产统计有源站时间的产品上架、版本发布和服务发布。生产的样本只含信号。</p>',
+    '<ol>',
+    '<li><strong>选共同样本。</strong> 每个渠道的信号与评论分组。按小时每组至少 1 条信号或 2 条评论，按日至少 3 条信号或 12 条评论，按周门槛为日门槛的 7 倍。两期都达到门槛，且同组样本量相差不超过两倍时，该组参与比较。未结束的时段沿用上次指数。</li>',
+    '<li><strong>算加权占比。</strong> 组内占比 = 命中条数 ÷ 组内样本条数。命中指记录符合当前热度指标及品类或产品。各组按最低样本量加权平均（周沿用日权重），得到 <var>S</var>。令 <var>p</var> = 0.01 + 0.98 × <var>S</var>，避免端点除零，再算样本胜算 <var>R</var> = <var>p</var> ÷ (1 − <var>p</var>)。</li>',
+    '<li><strong>接续指数。</strong> 所选范围内首次有可用样本且有命中的时段，指数从 100 × <var>p</var> 起算。此后令前次指数为 <var>I</var>，将上一期和本期的共同组各算一次 <var>R</var>。更新后的胜算 = <var>I</var> ÷ (100 − <var>I</var>) × (<var>R</var><sub>本期</sub> ÷ <var>R</var><sub>前期</sub>)。本期指数 = 100 × 更新后的胜算 ÷ (1 + 更新后的胜算)。</li>',
+    '</ol><p>品类曲线的一期峰值同时高出相邻两期至少 5 分、至少 35%，且仅有一个渠道、同一产品或帖子占该期证据的至少八成时，峰值降到相邻两期中的较高值。悬停可查看原值和证据。</p></details></div>',
     '<div class="heat-foot"><span id="heatTimeNote"></span>',
     '<button class="btn" id="heatUndated" type="button"></button></div></section>',
     '<section class="inspector heat-evidence"><div class="heat-heading"><h3>对应证据</h3>',
@@ -204,7 +363,7 @@ function renderMarketHeat() {
   const range = el('heatRange'), grain = el('heatGrain'), category = el('heatCategory'), product = el('heatProduct');
   const chart = el('heatChart'), hint = el('heatHint'), dateSelect = el('heatPeriod'), metricSelect = el('heatMetric');
   const comparisonMetric = el('heatCompareMetric'), evidenceCategory = el('heatEvidenceCategory');
-  const legend = el('heatLegend'), empty = el('heatEmpty');
+  const legend = el('heatLegend'), showAll = el('heatShowAll'), empty = el('heatEmpty');
   const unknownButton = el('heatUndated'), more = el('heatMore');
   const allRecords = new Map(DATA.signals.map(row => [row.display_id, row]));
   const productChoices = Object.entries(data.products).sort((a, b) => a[1].name.localeCompare(b[1].name, 'zh-CN'));
@@ -213,8 +372,8 @@ function renderMarketHeat() {
     dash: [[], [6, 3], [2, 3]][index % 3],
   }]));
   const hiddenCategories = new Set();
-  let periods = [], chartPeriods = [], undated = [], active = -1, hover = null, hoveredLine = '';
-  let comparing = false, showUndated = false, limit = 20, axes = null;
+  let periods = [], rawChartPeriods = [], chartPeriods = [], undated = [], active = -1, hover = null, hoveredLine = '';
+  let comparing = false, isolatedMetric = '', showUndated = false, limit = 20, axes = null;
 
   const option = (value, label) => new Option(label, value);
   category.replaceChildren(option('', '全部品类同图'), ...data.categories.map(name => option(name, name)));
@@ -226,24 +385,48 @@ function renderMarketHeat() {
   const selectedMetric = () => comparing ? comparisonMetric.value : metricSelect.value;
 
   function visibleStyles() {
-    return comparing ? Object.fromEntries(Object.entries(categoryStyles)
-      .filter(([name]) => !hiddenCategories.has(name))) : HEAT_METRICS;
+    if (comparing) return Object.fromEntries(Object.entries(categoryStyles)
+      .filter(([name]) => !hiddenCategories.has(name)));
+    return isolatedMetric ? {[isolatedMetric]: HEAT_METRICS[isolatedMetric]} : HEAT_METRICS;
   }
 
   function draw() {
     const styles = visibleStyles();
     axes = drawHeatChart(chart, chartPeriods, showUndated ? -1 : active, hover, styles, hoveredLine);
     const keys = Object.keys(styles);
-    empty.hidden = !comparing || chartPeriods.some(period => keys.some(key => period.series[key].count !== null));
-    if (!empty.hidden) empty.textContent = keys.length ? '当前时段暂无可核实的' + HEAT_METRICS[selectedMetric()].name + '记录'
+    empty.hidden = chartPeriods.some(period => keys.some(key => period.series[key].count !== null));
+    if (!empty.hidden) empty.textContent = keys.length ? '当前范围的可比样本不足，可在下方查看原始证据'
       : '请选择要显示的品类';
   }
 
+  function updateLegend() {
+    legend.hidden = !comparing && !isolatedMetric;
+    showAll.disabled = comparing ? !hiddenCategories.size : !isolatedMetric;
+    for (const button of legend.querySelectorAll('[data-category]')) {
+      button.setAttribute('aria-pressed', String(!hiddenCategories.has(button.dataset.category)));
+    }
+  }
+
+  function showOnly(key) {
+    if (comparing) {
+      hiddenCategories.clear();
+      for (const other of data.categories) if (other !== key) hiddenCategories.add(other);
+    } else {
+      isolatedMetric = key;
+    }
+    hoveredLine = '';
+    hint.hidden = true;
+    updateLegend();
+  }
+
   function renderLegend() {
-    legend.hidden = !comparing;
-    if (!comparing) return;
+    if (!comparing) {
+      legend.replaceChildren(showAll);
+      updateLegend();
+      return;
+    }
     const totals = data.categories.map(name => {
-      const points = chartPeriods.map(period => period.series[name].count);
+      const points = rawChartPeriods.map(period => period.series[name].count);
       const total = points.some(count => count !== null)
         ? points.reduce((sum, count) => sum + (count ?? 0), 0) : null;
       return {name, total};
@@ -252,22 +435,29 @@ function renderMarketHeat() {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'btn heat-legend-item';
+      button.title = '单击切换显示，双击仅显示此品类';
+      button.dataset.category = name;
       button.style.setProperty('--heat-color', categoryStyles[name].color);
-      button.setAttribute('aria-pressed', String(!hiddenCategories.has(name)));
       const label = document.createElement('span');
       label.textContent = name;
       const count = document.createElement('small');
       count.textContent = total?.toLocaleString('zh-CN') ?? '—';
       button.append(label, count);
-      button.onclick = () => {
+      button.onclick = event => {
+        if (event.detail > 1) return;
         if (hiddenCategories.has(name)) hiddenCategories.delete(name);
         else hiddenCategories.add(name);
-        button.setAttribute('aria-pressed', String(!hiddenCategories.has(name)));
+        updateLegend();
+        draw();
+      };
+      button.ondblclick = () => {
+        showOnly(name);
         draw();
       };
       return button;
     });
-    legend.replaceChildren(...buttons);
+    legend.replaceChildren(showAll, ...buttons);
+    updateLegend();
   }
 
   function updateProducts() {
@@ -280,7 +470,7 @@ function renderMarketHeat() {
     const period = periods[active];
     const metric = selectedMetric();
     const scopedCategory = comparing ? evidenceCategory.value : '';
-    const series = scopedCategory ? chartPeriods[active]?.series[scopedCategory] : period?.series[metric];
+    const series = scopedCategory ? rawChartPeriods[active]?.series[scopedCategory] : period?.series[metric];
     const refs = showUndated ? undated.filter(row => row.metrics.includes(metric)
       && (!scopedCategory || row.category === scopedCategory)) : series?.refs || [];
     const caption = showUndated ? '时间待核实' : period ? heatPeriodLabel(period) : '当前范围';
@@ -332,9 +522,8 @@ function renderMarketHeat() {
     grain.disabled = hourly || recentDays;
     if (hourly) grain.value = 'hour';
     else if (recentDays || grain.value === 'hour') grain.value = 'day';
-    el('heatTimeNote').textContent = hourly
-      ? '按精确源站时间（UTC+8）统计导出前 24 小时。断点表示覆盖待核实。'
-      : '按源站日期（UTC+8）去重统计。断点表示覆盖待核实。';
+    el('heatTimeNote').textContent = (hourly ? '按源站小时' : '按源站日期') +
+      '（UTC+8）统计。图例和上方卡片的数字为原始证据数。';
     const scopeCategory = product.value ? data.products[product.value].category : category.value;
     comparing = !scopeCategory && !product.value;
     el('heatCompareControl').hidden = !comparing;
@@ -360,8 +549,12 @@ function renderMarketHeat() {
       return time >= exported - HEAT_DAY_MS && time <= exported;
     }) : inScope.filter(event => event.day >= start && event.day <= end);
     periods = heatPeriods(start, end, grain.value, inRange, coverage);
-    chartPeriods = comparing ? heatPeriods(start, end, grain.value, inRange, compareCoverage,
-      {categories: data.categories, metric: comparisonMetric.value}) : periods;
+    const comparison = comparing ? {categories: data.categories, metric: comparisonMetric.value} : null;
+    const chartCoverage = comparing ? compareCoverage : coverage;
+    rawChartPeriods = comparing ? heatPeriods(start, end, grain.value, inRange, chartCoverage, comparison) : periods;
+    const sample = heatSamples(start, end, grain.value, data.events, allRecords);
+    chartPeriods = heatTrendPeriods(rawChartPeriods, sample, comparison?.metric);
+    if (!product.value) chartPeriods = heatDampenSpikes(chartPeriods, rawChartPeriods, allRecords);
     const firstMarketDay = heatDate(exported - HEAT_DAY_MS + MARKET_OFFSET_MS);
     undated = inScope.filter(event => !event.day || (hourly && !event.timestamp && event.day >= firstMarketDay));
     el('heatTotals').innerHTML = HEAT_KEYS.map(key => {
@@ -372,7 +565,7 @@ function renderMarketHeat() {
         '</span><strong>' + (hasValues ? total.toLocaleString('zh-CN') : '—') + '</strong></div>';
     }).join('');
     const hasData = period => Object.values(period.series).some(series => series.count !== null);
-    const available = chartPeriods.flatMap((period, i) => hasData(period) ? [i] : []);
+    const available = rawChartPeriods.flatMap((period, i) => hasData(period) ? [i] : []);
     dateSelect.replaceChildren(...available.map(i => option(String(i), heatPeriodLabel(periods[i]))));
     if (undated.length) dateSelect.add(option('undated', '时间待核实'));
     unknownButton.textContent = '时间待核实 ' + undated.length.toLocaleString('zh-CN') + ' 条';
@@ -383,7 +576,7 @@ function renderMarketHeat() {
     renderLegend();
     const index = available.at(-1) ?? periods.length - 1;
     const metric = comparing ? comparisonMetric.value
-      : HEAT_KEYS.find(key => periods[index]?.series[key].refs.length) || 'discussion';
+      : isolatedMetric || HEAT_KEYS.find(key => periods[index]?.series[key].refs.length) || 'discussion';
     selectPeriod(index, metric);
   }
 
@@ -417,14 +610,19 @@ function renderMarketHeat() {
     hover = hit.index;
     const series = period.series[hit.key];
     hoveredLine = comparing && series && series.count !== null ? hit.key : '';
-    const contributors = heatContributors(series?.refs || [], data.products);
+    const evidence = rawChartPeriods[hit.index].series[hit.key]?.refs || [];
+    const contributors = heatContributors(evidence, data.products);
     const fields = comparing
-      ? [[hit.key || '品类对比', series?.count, true]]
-      : HEAT_KEYS.map(key => [HEAT_METRICS[key].name, period.series[key].count, key === hit.key]);
+      ? [[hit.key || '品类对比', series, true]]
+      : Object.keys(visibleStyles()).map(key => [HEAT_METRICS[key].name, period.series[key], key === hit.key]);
     const heading = heatPeriodLabel(period) + (comparing ? ' · ' + HEAT_METRICS[selectedMetric()].name : '');
-    hint.innerHTML = '<strong>' + esc(heading) + '</strong>' + fields.map(([label, count, focused]) =>
+    const formatScore = count => count.toLocaleString('zh-CN', {maximumFractionDigits: 2});
+    hint.innerHTML = '<strong>' + esc(heading) + '</strong>' + fields.map(([label, point, focused]) =>
       '<div class="' + (focused ? 'heat-hint-active' : '') + '">' + esc(label) + ' ' +
-      (count ?? '覆盖待核实') + '</div>').join('') + contributors.map(([name, count]) =>
+      (point?.count == null ? '可比样本不足' : formatScore(point.count)) +
+      (point?.carried ? '（沿用）' : '') + (point?.peak != null ? '（尖峰原值 ' + formatScore(point.peak) + '）' : '') +
+      '</div>').join('') + (hit.key ? '<small>对应证据 ' + evidence.length.toLocaleString('zh-CN') + ' 条</small>' : '') +
+      contributors.map(([name, count]) =>
       '<small>' + esc(name) + ' · ' + count + '</small>').join('');
     hint.style.left = Math.max(8, Math.min(hit.x + 12, hit.width - 250)) + 'px';
     hint.style.top = Math.max(5, hit.y - 64) + 'px';
@@ -438,10 +636,20 @@ function renderMarketHeat() {
     draw();
   });
   chart.addEventListener('click', event => {
+    if (event.detail > 1) return;
     const hit = location(event);
     if (!hit) return;
     if (comparing) evidenceCategory.value = hit.key;
     selectPeriod(hit.index, comparing ? comparisonMetric.value : hit.key);
+  });
+  chart.addEventListener('dblclick', event => {
+    const hit = location(event);
+    if (!hit) return;
+    const key = heatCurveAt(chartPeriods, axes, visibleStyles(), hit.x, hit.y, hit.key);
+    if (!key) return;
+    showOnly(key);
+    if (comparing) evidenceCategory.value = key;
+    selectPeriod(hit.index, comparing ? comparisonMetric.value : key);
   });
   chart.addEventListener('keydown', event => {
     const delta = {ArrowLeft: -1, ArrowRight: 1, Enter: 0}[event.key];
@@ -449,9 +657,16 @@ function renderMarketHeat() {
     event.preventDefault();
     selectPeriod(Math.max(0, Math.min(periods.length - 1, (hover ?? active) + delta)), selectedMetric());
   });
-  range.onchange = grain.onchange = product.onchange = refresh;
+  showAll.onclick = () => {
+    if (comparing) hiddenCategories.clear();
+    else isolatedMetric = '';
+    updateLegend();
+    draw();
+  };
+  range.onchange = grain.onchange = refresh;
   comparisonMetric.onchange = refresh;
-  category.onchange = () => { updateProducts(); refresh(); };
+  product.onchange = () => { isolatedMetric = ''; refresh(); };
+  category.onchange = () => { isolatedMetric = ''; updateProducts(); refresh(); };
   metricSelect.onchange = evidenceCategory.onchange = () => { limit = 20; showEvidence(); };
   dateSelect.onchange = () => {
     const unknown = dateSelect.value === 'undated';

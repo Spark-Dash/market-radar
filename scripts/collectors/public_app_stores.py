@@ -6,7 +6,7 @@ from datetime import datetime
 from urllib.parse import parse_qs, urlsplit
 
 from collectors.consumer_sources import PRODUCT, read_public_page, save_catalog_item
-from evidence.user_comments import PUBLIC_REVIEW_LIMIT
+from evidence.user_comments import PUBLIC_REVIEW_LIMIT, sample_public_reviews
 from radar_cli import strip_html
 from signal_time import source_time
 
@@ -75,7 +75,8 @@ def taptap_reviews(page, url, app_id):
         }
 
 
-def save_store_app(conn, channel, category, term, url, item, reviews, *, released="", release_source=""):
+def save_store_app(conn, channel, category, term, url, item, reviews, *, released="", release_source="",
+                   review_sample=sample_public_reviews):
     rating = item.get("aggregateRating") or {}
     count = str(rating.get("ratingCount") or "")
     offers = item.get("offers") or []
@@ -87,12 +88,12 @@ def save_store_app(conn, channel, category, term, url, item, reviews, *, release
     return save_catalog_item(
         conn, channel, f"{PRODUCT} / {category}", term, url, title,
         strip_html(item.get("description") or "") or title,
-        price=purchase, reviews=reviews, released=released, release_source=release_source,
+        price=purchase, reviews=reviews, released=released, release_source=release_source, review_sample=review_sample,
         metric=f"平台总评 {count} 条" if count.isdecimal() else "平台目录信息",
     )
 
 
-def collect_google_play(conn, targets, *, fetch=read_public_page):
+def collect_google_play(conn, targets, *, fetch=read_public_page, review_sample=sample_public_reviews):
     for category, package in targets:
         if not re.fullmatch(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+", package):
             continue
@@ -113,12 +114,12 @@ def collect_google_play(conn, targets, *, fetch=read_public_page):
                         reviews.setdefault(row["comment_id"], row)
                 except (OSError, ValueError) as exc:
                     print(f"[WARN] Google Play 英文页未获取 ({package}): {exc}")
-            yield save_store_app(conn, "Google Play", category, package, url, item, reviews.values())
+            yield save_store_app(conn, "Google Play", category, package, url, item, reviews.values(), review_sample=review_sample)
         except (OSError, ValueError, TypeError) as exc:
             print(f"[WARN] Google Play 公开页未获取 ({package}): {exc}")
 
 
-def collect_taptap(conn, targets, *, fetch=read_public_page):
+def collect_taptap(conn, targets, *, fetch=read_public_page, review_sample=sample_public_reviews):
     for category, app_id in targets:
         if not re.fullmatch(r"[1-9]\d*", app_id):
             continue
@@ -128,8 +129,9 @@ def collect_taptap(conn, targets, *, fetch=read_public_page):
             item = catalog_metadata(page, "VideoGame")
             if item.get("@id") != url:
                 raise ValueError("公开评价页没有对应商品")
-            reviews = list(taptap_reviews(page, url, app_id))
+            reviews = taptap_reviews(page, url, app_id)
             yield save_store_app(conn, "TapTap", category, app_id, url, item, reviews,
-                                 released=item.get("datePublished") or "", release_source="taptap_store_release")
+                                 released=item.get("datePublished") or "", release_source="taptap_store_release",
+                                 review_sample=review_sample)
         except (OSError, ValueError, TypeError) as exc:
             print(f"[WARN] TapTap 公开评价页未获取 ({app_id}): {exc}")

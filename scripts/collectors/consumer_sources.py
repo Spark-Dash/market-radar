@@ -60,7 +60,9 @@ def read_public_page(url):
 
 
 def save_catalog_item(conn, channel, category, term, url, title, description, *, price="", reviews=None,
-                      released="", release_source="steam_store_release", metric="平台目录信息"):
+                      released="", release_source="steam_store_release", metric="平台目录信息",
+                      review_sample=sample_public_reviews):
+    reviews = review_sample(reviews or ())
     status = "公开评价节选" if reviews else UNAVAILABLE
     with conn:
         added = radar_cli.insert_signal(
@@ -68,7 +70,7 @@ def save_catalog_item(conn, channel, category, term, url, title, description, *,
             metric, status, price, url,
             source_published_at=released, published_time_source=release_source if released else "",
         )
-        return int(added), sum(save_comment(conn, review, refresh=True) for review in sample_public_reviews(reviews or ()))
+        return int(added), sum(save_comment(conn, review, refresh=True) for review in reviews)
 
 
 def steam_items(page):
@@ -91,7 +93,8 @@ def read_steam_review_page(params):
         return json.load(response)["response"]
 
 
-def fetch_steam_reviews(conn, app_id, *, fetch=read_steam_review_page):
+def fetch_steam_reviews(conn, app_id, *, fetch=read_steam_review_page, page_limit=3,
+                        review_sample=sample_public_reviews):
     parent_url = f"{STEAM}/app/{app_id}/"
     # Preserve IDs from the old HTML collector when a full review body matches uniquely.
     legacy, existing = {}, {}
@@ -106,7 +109,7 @@ def fetch_steam_reviews(conn, app_id, *, fetch=read_steam_review_page):
     params = {"appid": int(app_id), "filter": 1, "languages": ["schinese", "tchinese"],
               "review_type": 0, "purchase_type": 1, "num_per_page": 100, "cursor": "*"}
     reviews = {}
-    for _ in range(3):
+    for _ in range(page_limit):
         try:
             response = fetch(params)
             entries = response.get("reviews") or []
@@ -134,10 +137,10 @@ def fetch_steam_reviews(conn, app_id, *, fetch=read_steam_review_page):
         if not entries or not cursor or cursor == params["cursor"]:
             break
         params["cursor"] = cursor
-    return sample_public_reviews(reviews.values())
+    return review_sample(reviews.values())
 
 
-def collect_steam(conn, terms, *, fetch=read_public_page):
+def collect_steam(conn, terms, *, fetch=read_public_page, review_pages=3, review_sample=sample_public_reviews):
     seen = set()
     for term in terms:
         try:
@@ -149,7 +152,7 @@ def collect_steam(conn, terms, *, fetch=read_public_page):
             seen.add(app_id)
             url = f"{STEAM}/app/{app_id}/"
             try:
-                reviews = fetch_steam_reviews(conn, app_id)
+                reviews = fetch_steam_reviews(conn, app_id, page_limit=review_pages, review_sample=review_sample)
             except (OSError, ValueError) as exc:
                 print(f"[WARN] Steam 公开评测未获取 ({app_id}): {exc}")
                 reviews = None
@@ -191,7 +194,7 @@ def notion_reviews(item, url, slug):
         }
 
 
-def collect_notion(conn, slugs, *, fetch=read_public_page):
+def collect_notion(conn, slugs, *, fetch=read_public_page, review_sample=sample_public_reviews):
     for slug in slugs:
         if not re.fullmatch(r"[a-z0-9-]+", slug):
             continue
@@ -203,7 +206,7 @@ def collect_notion(conn, slugs, *, fetch=read_public_page):
             price = f"{currency} {value}" if isinstance(value, (int, float)) and currency else ""
             yield save_catalog_item(
                 conn, "Notion 模板", PRODUCT, slug, url, item["name"], item.get("description") or item["name"],
-                price=price, reviews=list(notion_reviews(item, url, slug)),
+                price=price, reviews=notion_reviews(item, url, slug), review_sample=review_sample,
             )
         except (OSError, ValueError, TypeError) as exc:
             print(f"[WARN] Notion 模板采集跳过 ({slug}): {exc}")

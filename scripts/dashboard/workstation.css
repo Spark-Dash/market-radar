@@ -23,8 +23,13 @@
 .meta-right { align-items: center; gap: 16px; flex-wrap: wrap; }
 .meta-right b { font: 11px var(--mono); }
 .batch-stamp { border: 1px solid var(--border); border-radius: 4px; padding: 3px 8px; }
-.subbar { margin-bottom: 20px; border-bottom: 1px solid var(--border); }
+.subbar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; margin-bottom: 20px; border-bottom: 1px solid var(--border); }
 .nav { display: flex; flex-wrap: wrap; gap: 4px; border: 0; border-radius: 0; background: transparent; padding: 0; }
+.nav[hidden] { display: none; }
+.nav-primary { gap: 6px; padding-block: 7px; }
+.nav-primary .nav-btn { border: 1px solid transparent; border-radius: 6px; padding-block: 6px; font-weight: 600; }
+.nav-primary .nav-btn.active { border: 1px solid #345767; background: var(--accent-dim); }
+.nav-secondary { border-top: 1px solid var(--border); }
 .nav-btn { border: 1px solid transparent; border-bottom: 2px solid transparent; border-radius: 0; padding: 9px 12px; font-size: 13px; }
 .nav-btn.active { border: 1px solid transparent; border-bottom: 2px solid var(--gold); background: transparent; box-shadow: none; color: var(--gold); }
 #lblSigCnt { font: 11px var(--mono); color: var(--text-muted); margin-left: 3px; }
@@ -64,6 +69,8 @@
 .heat-totals span { color: var(--text-secondary); font-size: 12px; }
 .heat-totals strong { color: var(--heat-color); font: 600 clamp(16px, 2vw, 23px) var(--mono); }
 .heat-legend { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.heat-legend-all { min-height: 28px; font-weight: 600; }
+.heat-legend-all:disabled { opacity: .55; cursor: default; }
 .heat-legend .heat-legend-item { display: inline-flex; align-items: center; gap: 8px; min-height: 28px;
   padding: 3px 8px; font-size: 12px; }
 .heat-legend-item span::before { content: ""; display: inline-block; width: 8px; height: 8px;
@@ -80,6 +87,13 @@
 .heat-hint strong, .heat-hint small { display: block; overflow-wrap: anywhere; }
 .heat-hint strong, .heat-hint .heat-hint-active { color: var(--text); }
 .heat-hint small { color: var(--accent); }
+.heat-method { margin-top: 10px; color: var(--text-secondary); font-size: 13px; line-height: 1.6; }
+.heat-method p { margin: 0 0 5px; }
+.heat-method strong, .heat-method summary { color: var(--text); }
+.heat-method summary { width: fit-content; cursor: pointer; }
+.heat-method details p { margin-top: 6px; }
+.heat-method ol { margin: 4px 0 0; padding-inline-start: 1.5em; }
+.heat-method li + li { margin-top: 4px; }
 .heat-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; }
 .heat-foot span, #heatEvidenceSummary { color: var(--text-muted); font-size: 12px; }
 .product-flow-panel { padding: clamp(12px, 2vw, 24px); }

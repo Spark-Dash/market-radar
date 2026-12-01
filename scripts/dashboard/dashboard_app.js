@@ -53,8 +53,7 @@ function freshBadge(tier, pubDate, hour24) {
 }
 
 function jumpToAudienceSignals(audName) {
-  const sigBtn = document.getElementById("navRecords");
-  if (sigBtn) switchTab("tab-signals", sigBtn);
+  switchTab("tab-signals");
   const audSel = document.getElementById("audSelect");
   const timeSel = document.getElementById("timeSelect");
   const marketSel = document.getElementById("marketSelect");
@@ -325,7 +324,6 @@ function renderSignals() {
   const allAuds = [...new Set(sigs.map(s => cleanText(s.audience_tag)).filter(Boolean))];
   const allChs = [...new Set(sigs.map(s => channelLabel(s.channel)).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
   const coverage = DATA.comment_coverage;
-  document.getElementById('navRecords').textContent = coverage ? '信号与评论' : '信号库';
   const comments = coverage ? sigs.filter(s => s.record_type === 'comment') : [];
   const intents = [...new Set(comments.flatMap(s => s.intents || []))].sort();
   const topics = [...new Set(comments.flatMap(s => s.topic_tags || []))].sort();
@@ -340,7 +338,7 @@ function renderSignals() {
         <button type="button" class="btn" data-record-type="" aria-pressed="true" onclick="selectRecordView(this)">全部记录 ${sigs.length.toLocaleString('zh-CN')}</button>
         <button type="button" class="btn" data-record-type="signal" aria-pressed="false" onclick="selectRecordView(this)">信号 ${(sigs.length - comments.length).toLocaleString('zh-CN')}</button>
         <button type="button" class="btn" data-record-type="comment" aria-pressed="false" onclick="selectRecordView(this)">评论 ${comments.length.toLocaleString('zh-CN')}</button>
-      </div>` : ''}
+      </div>` : '<div class="record-views"><span>评论明细请在本地看板查看。</span></div>'}
     <div class="signal-controls" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
       <input id="qInput" style="max-width:260px;" aria-label="搜索展示编号、原文或标签" placeholder="搜索编号（S12 / C12）、原文或标签" oninput="SIG_PAGE=1;filterRows()">
       <select id="timeSelect" style="max-width:205px;" aria-label="按发布时效筛选" onchange="SIG_PAGE=1;filterRows()">
@@ -1052,15 +1050,26 @@ function renderToolkit() {
   `;
 }
 
-function switchTab(id, btn) {
-  ['tab-projects','tab-persona','tab-signals','tab-heat','tab-product-aggregation','tab-tech','tab-toolkit','tab-submit','tab-whitepaper','tab-roadmap'].forEach(t => {
-    document.getElementById(t).style.display = (t === id) ? 'block' : 'none';
-  });
-  document.querySelectorAll('.nav-btn').forEach(b => {
-    b.classList.toggle('active', b === btn);
-    if (b === btn) b.setAttribute('aria-current', 'page');
-    else b.removeAttribute('aria-current');
-  });
+const dashboardNav = document.getElementById('dashboardNav');
+const sectionNavs = dashboardNav.querySelectorAll('.nav-secondary');
+const pageButtons = [...dashboardNav.querySelectorAll('[data-panel]')];
+const activeSectionPages = new Map();
+
+function switchTab(id) {
+  const current = pageButtons.find(button => button.dataset.panel === id);
+  if (!current) return;
+  const section = current.closest('[data-section]').dataset.section;
+  activeSectionPages.set(section, id);
+  for (const nav of sectionNavs) nav.hidden = nav.dataset.section !== section;
+  for (const button of pageButtons) {
+    document.getElementById(button.dataset.panel).hidden = button !== current;
+  }
+  for (const button of dashboardNav.querySelectorAll('.nav-btn')) {
+    const active = button.hasAttribute('data-default-panel') ? button.dataset.section === section : button === current;
+    button.classList.toggle('active', active);
+    if (active) button.setAttribute('aria-current', button === current ? 'page' : 'true');
+    else button.removeAttribute('aria-current');
+  }
   if (id === 'tab-heat') renderMarketHeat();
   if (id === 'tab-product-aggregation') renderProductAggregation();
 }
@@ -1168,6 +1177,12 @@ function filterRows() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  dashboardNav.addEventListener('click', event => {
+    const button = event.target.closest('.nav-btn');
+    if (!button) return;
+    const {section, defaultPanel, panel} = button.dataset;
+    switchTab(defaultPanel ? activeSectionPages.get(section) || defaultPanel : panel);
+  });
   document.getElementById('lblUpdated').textContent = DATA.updated_at || '未记录';
   document.getElementById('lblBatches').textContent = DATA.archives?.[0]?.date || '暂无';
   renderProjects();

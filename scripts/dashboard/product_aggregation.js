@@ -184,7 +184,7 @@ function paintProductFlow(canvas, graph, focus) {
 }
 
 function locateProductFlowRecord(row) {
-  switchTab('tab-signals', document.getElementById('navRecords'));
+  switchTab('tab-signals');
   for (const id of ['chSelect', 'audSelect', 'commentIntentSelect', 'commentTopicSelect']) {
     const control = document.getElementById(id);
     if (control) control.value = '';

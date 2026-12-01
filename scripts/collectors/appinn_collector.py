@@ -77,7 +77,7 @@ def normalize_topic(payload, *, reply_limit=12):
     reply_ids = {post.get("post_number"): str(post.get("id") or "") for post in posts}
     replies = []
     for post in posts:
-        if len(replies) >= reply_limit:
+        if reply_limit is not None and len(replies) >= reply_limit:
             break
         number = post.get("post_number")
         comment_id = reply_ids.get(number)
@@ -106,7 +106,7 @@ def fetch_json(path):
         return json.load(response)
 
 
-def collect_appinn(conn, *, limit=4):
+def collect_appinn(conn, *, limit=4, review_sample=None):
     try:
         payload = fetch_json(ASK_PATH)
         topics = payload["topic_list"]["topics"]
@@ -124,7 +124,12 @@ def collect_appinn(conn, *, limit=4):
         if not topic_id.isdigit():
             continue
         try:
-            topic, replies = normalize_topic(fetch_json(f"/t/topic/{topic_id}.json"))
+            payload = fetch_json(f"/t/topic/{topic_id}.json")
+            if review_sample is None:
+                topic, replies = normalize_topic(payload)
+            else:
+                topic, replies = normalize_topic(payload, reply_limit=None)
+                replies = review_sample(replies)
             with conn:
                 added = radar_cli.insert_signal(
                     conn, CHANNEL, "公开论坛", "公开求助", "问题求助", topic["title"], topic["content"],

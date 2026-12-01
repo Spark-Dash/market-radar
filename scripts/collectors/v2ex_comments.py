@@ -44,7 +44,7 @@ def normalize_replies(replies, topic_id, parent_url, *, limit=PUBLIC_REVIEW_LIMI
         }
 
 
-def collect_replies(conn, topic_id, parent_url, *, user_agent):
+def collect_replies(conn, topic_id, parent_url, *, user_agent, review_sample=None):
     topic_id = str(topic_id or "")
     if not topic_id.isascii() or not topic_id.isdigit() or not parent_url:
         return 0
@@ -55,7 +55,9 @@ def collect_replies(conn, topic_id, parent_url, *, user_agent):
             replies = json.load(response)
         if not isinstance(replies, list):
             raise ValueError("expected a list of public replies")
-        comments = list(normalize_replies(replies, topic_id, parent_url))
+        comments = normalize_replies(replies, topic_id, parent_url)
+        if review_sample is not None:
+            comments = review_sample(comments)
         with conn:
             return sum(save_comment(conn, comment, refresh=True) for comment in comments)
     except (OSError, ValueError, TypeError, AttributeError) as exc:

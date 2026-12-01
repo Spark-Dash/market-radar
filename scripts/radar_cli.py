@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from evidence.evidence_cache import init_evidence_cache, update_signal_assessments
 from evidence.record_identity import appstore_id, duplicate_legacy_review, init_record_identity, normalized_text, signal_origin
-from evidence.user_comments import PUBLIC_REVIEW_LIMIT, assess_comments, load_comments, sample_public_reviews, save_comment
+from evidence.user_comments import assess_comments, load_comments, sample_public_reviews, save_comment
 from signal_time import epoch_time, market_today, newest_results, observed_now, source_day, source_time
 
 BASE_WORKSPACE = pathlib.Path(__file__).resolve().parent.parent
@@ -294,10 +294,10 @@ def save_appstore_feedback(conn, app, category, term, reviews):
     return int(added)
 
 
-def fetch_appstore_reviews(app_id):
-    """Use a fixed six-page window, covering up to about 300 reviews before sampling."""
+def fetch_appstore_reviews(app_id, *, page_limit=6, review_sample=sample_public_reviews):
+    """Read a bounded window from the latest public review feed."""
     reviews = {}
-    for page in range(1, 7):
+    for page in range(1, page_limit + 1):
         rss_url = f"https://itunes.apple.com/cn/rss/customerreviews/page={page}/id={app_id}/sortby=mostrecent/json"
         request = urllib.request.Request(rss_url, headers={"User-Agent": USER_AGENT})
         try:
@@ -320,7 +320,7 @@ def fetch_appstore_reviews(app_id):
                 reviews.setdefault(comment["comment_id"], comment)
         if len(reviews) == previous_count or len(entries) < 50:
             break
-    return sample_public_reviews(reviews.values(), PUBLIC_REVIEW_LIMIT)
+    return review_sample(reviews.values())
 
 
 def appstore_candidates(apps):
@@ -334,7 +334,8 @@ def appstore_candidates(apps):
     return list(priority.values())[:3]
 
 
-def collect_appstore(conn: sqlite3.Connection, custom_queries: Optional[List[Tuple[str, str]]] = None) -> int:
+def collect_appstore(conn: sqlite3.Connection, custom_queries: Optional[List[Tuple[str, str]]] = None,
+                     *, fetch_reviews=fetch_appstore_reviews) -> int:
     """Collect Chinese App Store listings and reviews from their public feeds."""
     queries = custom_queries or [
         ("教培与督学工具", "错题 试卷"),
@@ -358,7 +359,7 @@ def collect_appstore(conn: sqlite3.Connection, custom_queries: Optional[List[Tup
                     continue
                 seen.add(track_id)
                 try:
-                    reviews = fetch_appstore_reviews(track_id)
+                    reviews = fetch_reviews(track_id)
                 except HTTPError:
                     added += save_appstore_feedback(conn, app, category, term, [])
                     raise

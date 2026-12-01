@@ -4,7 +4,8 @@ import pathlib
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from functools import partial
 from unittest.mock import patch
 
 
@@ -12,8 +13,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 
 import radar_cli
 import scale_collector
+from discovery_scanner import scan_broad_appstore
 from export_dashboard import export_all
-from evidence.user_comments import archive_comments, load_comments, restore_comments, sample_public_reviews
+from evidence.user_comments import archive_comments, load_comments, restore_comments, sample_daily_reviews, sample_public_reviews
 
 
 class CollectedCommentsTest(unittest.TestCase):
@@ -121,6 +123,36 @@ class CollectedCommentsTest(unittest.TestCase):
         self.assertEqual({row["source_metric"] for row in selected}, {f"{rating} 星" for rating in range(1, 6)})
         self.assertIn(records[0], selected)
         self.assertIn(records[-1], selected)
+
+    def test_daily_discovery_uses_one_page_and_caps_reviews_to_two_source_days(self):
+        today = date(2026, 11, 28)
+        _, original_responses = self.appstore_responses()
+        dates = ["2026-11-26T15:59:00+00:00", "2026-11-28T16:00:00+00:00"] + [
+            "2026-11-26T16:00:00+00:00", "2026-11-28T15:59:00+00:00",
+        ] * 25
+        pages = []
+
+        def responses(request, **kwargs):
+            response = original_responses(request, **kwargs)
+            if "customerreviews" not in request.full_url:
+                return response
+            pages.append(request.full_url)
+            review = json.load(response)["feed"]["entry"][0]
+            entries = [{**review, "id": {"label": str(index)}, "updated": {"label": timestamp},
+                        "content": {"label": f"Distinct review sample {index}"}}
+                       for index, timestamp in enumerate(dates)]
+            return io.BytesIO(json.dumps({"feed": {"entry": entries}}).encode())
+
+        with (
+            patch("discovery_scanner.consumer_queries", return_value={"appstore": [("测试", "测试")]}),
+            patch("radar_cli.urllib.request.urlopen", side_effect=responses),
+        ):
+            scan_broad_appstore(self.conn, review_sample=partial(sample_daily_reviews, as_of=today))
+        self.assertEqual(len(pages), 1)
+        self.assertIn("/page=1/", pages[0])
+        reviews = load_comments(self.conn)
+        self.assertEqual(len(reviews), 12)
+        self.assertTrue(all(int(row["comment_id"]) >= 2 for row in reviews))
 
     def test_bilibili_separates_video_and_reply_with_independent_time(self):
         gone = self.published - timedelta(days=2)

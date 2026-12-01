@@ -106,7 +106,7 @@ function scoreText(p) {
 
 function renderProjects() {
   const list = getAllProjects();
-  const signals = DATA.signals || [];
+  const signals = (DATA.signals || []).filter(record => record.record_type !== 'comment');
   const valid = signals.filter(s => !s.is_noise).length;
   if (!list.some(p => p.code === selectedCode)) selectedCode = list[0]?.code || '';
   const archived = (DATA.archives || []).length;
@@ -114,7 +114,7 @@ function renderProjects() {
     <div class="research-heading">
       <div>
         <div class="research-kicker"><span aria-hidden="true"></span> 商机研究 / 本期观察</div>
-        <h2>市场机会工作台<span>.</span></h2>
+        <h2>机会工作台</h2>
         <p>从市场信号出发，找到下一个值得验证的方向。</p>
       </div>
       <div class="mode-select" aria-label="查看方式">

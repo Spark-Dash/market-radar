@@ -1,6 +1,7 @@
 """Local comment records associated with their original posts."""
 
 import json
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,6 +16,7 @@ from .record_identity import comment_duplicate_rows, comment_number, discard_com
 
 COMMENT_ARCHIVE = Path(".market-radar/comments.jsonl")
 PUBLIC_REVIEW_LIMIT = 200
+DAILY_REVIEW_LIMIT = 12
 CONTEXT_FIELDS = ("thread_id", "reply_to_id", "author_id", "app_version", "source_updated_at")
 
 
@@ -29,6 +31,13 @@ def sample_public_reviews(reviews, limit=PUBLIC_REVIEW_LIMIT):
     if limit == 1:
         return [ordered[len(ordered) // 2]]
     return [ordered[index * (len(ordered) - 1) // (limit - 1)] for index in range(limit)]
+
+
+def sample_daily_reviews(reviews, *, as_of):
+    """Use two source days so a quiet day and a backfill do not change the review window."""
+    first, last = (as_of - timedelta(days=1)).isoformat(), as_of.isoformat()
+    recent = (row for row in reviews if first <= source_day(row.get("commented_at", "")) <= last)
+    return sample_public_reviews(recent, DAILY_REVIEW_LIMIT)
 
 
 def init_comments(conn):
